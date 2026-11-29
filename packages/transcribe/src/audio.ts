@@ -308,7 +308,12 @@ export async function readWavSlice(path: string, info: WavInfo, startSec: number
   const pcm = Buffer.alloc(len);
   const fh = await open(path, "r");
   try {
-    await fh.read(pcm, 0, len, info.dataOffset + startByte);
+    let offset = 0;
+    while (offset < len) {
+      const { bytesRead } = await fh.read(pcm, offset, len - offset, info.dataOffset + startByte + offset);
+      if (bytesRead === 0) throw new Error(`${path} ended before the requested WAV audio slice could be read`);
+      offset += bytesRead;
+    }
   } finally {
     await fh.close();
   }
