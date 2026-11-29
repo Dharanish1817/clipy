@@ -1,4 +1,4 @@
-import { rmSync, writeFileSync } from "node:fs";
+import { rmSync, truncateSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { readWavInfo, readWavSlice, wavFromPcm } from "../src/audio.js";
@@ -215,5 +215,12 @@ describe("readWavSlice", () => {
     const slice = await readWavSlice(path, info, -1, 0.5);
     expect(slice.readUInt32LE(40)).toBe(0);
     expect(slice.length).toBe(44);
+  });
+
+  it("rejects a truncated WAV instead of silently padding an audio slice with zeros", async () => {
+    const { path, info } = await setup();
+    // Simulate the file becoming shorter after its header was read.
+    truncateSync(path, info.dataOffset + 257);
+    await expect(readWavSlice(path, info, 0, 1)).rejects.toThrow(/ended before the requested WAV audio slice/);
   });
 });
