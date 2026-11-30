@@ -672,8 +672,11 @@ function applyCuts(source: HTMLCanvasElement, cuts: Cut[], crop: Rect | null): H
   if (cuts.length === 0) return source;
   const offsetX = crop ? Math.max(0, Math.round(crop.x)) : 0;
   const offsetY = crop ? Math.max(0, Math.round(crop.y)) : 0;
-  const rows = keptRanges(cuts, 'rows', offsetY, source.height);
-  const columns = keptRanges(cuts, 'columns', offsetX, source.width);
+  let rows = keptRanges(cuts, 'rows', offsetY, source.height);
+  let columns = keptRanges(cuts, 'columns', offsetX, source.width);
+  // Ignore a whole-axis removal without discarding valid cuts on the other axis.
+  if (rows.length === 0) rows = [{ from: 0, to: source.height }];
+  if (columns.length === 0) columns = [{ from: 0, to: source.width }];
   const height = rows.reduce((sum, r) => sum + r.to - r.from, 0);
   const width = columns.reduce((sum, c) => sum + c.to - c.from, 0);
   if (width < 1 || height < 1) return source;
