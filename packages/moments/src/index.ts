@@ -102,7 +102,8 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
   const CHORD = -1;
   const openKeys = new Map<unknown, number[]>();
   const openButtons = new Map<unknown, number[]>();
-  let held = 0;
+  // Track physical Control keys independently; repeated downs are idempotent.
+  const heldControls = new Set<number>();
   for (const i of ordered) {
     const e = at(i);
     const code = e.key_code;
@@ -110,8 +111,9 @@ function thinEdges<T>(events: readonly T[], edges: number[], budget: number): nu
       kept.push(i);
     } else if ((e.kind === "key_down" || e.kind === "key_up") && typeof code === "number" && CONTROL_KEYCODES.has(code)) {
       kept.push(i);
-      held = e.kind === "key_down" ? held + 1 : 0;
-    } else if (e.kind === "key_down" && held > 0 && typeof code === "number" && !isModifierKeycode(code)) {
+      if (e.kind === "key_down") heldControls.add(code);
+      else heldControls.delete(code);
+    } else if (e.kind === "key_down" && heldControls.size > 0 && typeof code === "number" && !isModifierKeycode(code)) {
       kept.push(i);
       if (!openKeys.has(code)) openKeys.set(code, []);
       // A key has one outstanding press at a time: auto-repeat presses it
