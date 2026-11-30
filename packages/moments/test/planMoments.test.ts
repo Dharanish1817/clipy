@@ -578,6 +578,73 @@ describe("Control chords when the edges are thinned", () => {
     expect(boundInteractions(events, 5)).toEqual(events.slice(2));
   });
 
+  // Each Control key has independent state: releasing one must not make the
+  // other key's chord compete with ordinary clicks for the remaining budget.
+  it.each([59, 62])("keeps the chord when Control %i is released first", (released) => {
+    const remaining = released === 59 ? 62 : 59;
+    const events: Event[] = [
+      { kind: "down", time_ms: 0, button: 1, x: 1, y: 1 },
+      { kind: "up", time_ms: 1, button: 1, x: 1, y: 1 },
+      { kind: "key_down", time_ms: 2, key_code: 59 },
+      { kind: "key_down", time_ms: 3, key_code: 62 },
+      { kind: "key_up", time_ms: 4, key_code: released },
+      { kind: "key_down", time_ms: 5, key_code: 40 },
+      { kind: "key_up", time_ms: 6, key_code: 40 },
+      { kind: "key_up", time_ms: 7, key_code: remaining },
+    ];
+    expect(boundInteractions(events, 6)).toEqual(events.slice(2));
+  });
+
+  it("does not clear the held Control on an unmatched release of the other key", () => {
+    const events: Event[] = [
+      { kind: "down", time_ms: 0, button: 1, x: 1, y: 1 },
+      { kind: "up", time_ms: 1, button: 1, x: 1, y: 1 },
+      { kind: "key_down", time_ms: 2, key_code: 59 },
+      { kind: "key_up", time_ms: 3, key_code: 62 },
+      { kind: "key_down", time_ms: 4, key_code: 40 },
+      { kind: "key_up", time_ms: 5, key_code: 40 },
+      { kind: "key_up", time_ms: 6, key_code: 59 },
+    ];
+    expect(boundInteractions(events, 5)).toEqual(events.slice(2));
+  });
+
+  it("clears a repeated Control down with one release", () => {
+    const events: Event[] = [
+      { kind: "key_down", time_ms: 0, key_code: 59 },
+      { kind: "key_down", time_ms: 1, key_code: 59 },
+      { kind: "key_up", time_ms: 2, key_code: 59 },
+      { kind: "key_down", time_ms: 3, key_code: 40 },
+      { kind: "key_up", time_ms: 4, key_code: 40 },
+    ];
+    expect(boundInteractions(events, 3)).toEqual(events.slice(0, 3));
+  });
+
+  it("treats a key pressed after both Controls are released as an ordinary pair", () => {
+    const events: Event[] = [
+      { kind: "key_down", time_ms: 0, key_code: 59 },
+      { kind: "key_down", time_ms: 1, key_code: 62 },
+      { kind: "key_up", time_ms: 2, key_code: 59 },
+      { kind: "key_up", time_ms: 3, key_code: 62 },
+      { kind: "key_down", time_ms: 4, key_code: 40 },
+      { kind: "key_up", time_ms: 5, key_code: 40 },
+    ];
+    expect(boundInteractions(events, 4)).toEqual(events.slice(0, 4));
+  });
+
+  it("keeps the chord release after the remaining Control is released", () => {
+    const events: Event[] = [
+      { kind: "down", time_ms: 0, button: 1, x: 1, y: 1 },
+      { kind: "up", time_ms: 1, button: 1, x: 1, y: 1 },
+      { kind: "key_down", time_ms: 2, key_code: 59 },
+      { kind: "key_down", time_ms: 3, key_code: 62 },
+      { kind: "key_up", time_ms: 4, key_code: 59 },
+      { kind: "key_down", time_ms: 5, key_code: 40 },
+      { kind: "key_up", time_ms: 6, key_code: 62 },
+      { kind: "key_up", time_ms: 7, key_code: 40 },
+    ];
+    expect(boundInteractions(events, 6)).toEqual(events.slice(2));
+  });
+
   it("drops a later plain press as a whole pair after an auto-repeated chord", () => {
     // Auto-repeat presses the chord key again with no release between, so
     // only one release follows two presses.
