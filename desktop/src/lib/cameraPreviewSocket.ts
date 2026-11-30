@@ -76,6 +76,8 @@ export interface CameraPreviewConnection {
 /** Delays between reconnect attempts; the last one repeats. */
 export const RECONNECT_DELAYS_MS = [100, 250, 500, 1000, 2000] as const;
 export const UNAVAILABLE_AFTER_FAILURES = 5;
+/** No valid frame within this interval means the preview is stalled. */
+export const FRAME_TIMEOUT_MS = 5000;
 
 /**
  * Keeps one connection to the preview socket open until the returned
@@ -88,8 +90,14 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
   let disposed = false;
   let socket: CameraPreviewWebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let frameTimer: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
   let reportedUnavailable = false;
+
+  const clearFrameTimer = () => {
+    if (frameTimer !== null) clearTimeout(frameTimer);
+    frameTimer = null;
+  };
 
   const reportUnavailable = (reason: string) => {
     if (reportedUnavailable) return;
@@ -132,10 +140,28 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
     }
     socket = next;
     next.binaryType = "arraybuffer";
+    const dropped = (stalled = false) => {
+      if (socket !== next) return;
+      socket = null;
+      clearFrameTimer();
+      detach(next);
+      try {
+        next.close();
+      } catch {
+        // Already closed.
+      }
+      if (stalled) reportUnavailable("Camera preview stopped receiving frames.");
+      scheduleReconnect();
+    };
+    const watchForFrame = () => {
+      clearFrameTimer();
+      frameTimer = setTimeout(() => dropped(true), FRAME_TIMEOUT_MS);
+    };
     next.onmessage = (event) => {
       if (disposed || socket !== next) return;
       const frame = event.data instanceof ArrayBuffer ? parseCameraPreviewFrame(event.data) : null;
       if (!frame) return;
+      watchForFrame();
       // A connection that delivers frames is healthy; start the backoff over,
       // and let the next outage be reported again.
       failures = 0;
@@ -145,20 +171,16 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
       }
       connection.onFrame(frame);
     };
-    const dropped = () => {
-      if (socket !== next) return;
-      socket = null;
-      detach(next);
-      scheduleReconnect();
-    };
-    next.onclose = dropped;
-    next.onerror = dropped;
+    next.onclose = () => dropped();
+    next.onerror = () => dropped();
+    watchForFrame();
   };
 
   void open();
 
   return () => {
     disposed = true;
+    clearFrameTimer();
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
