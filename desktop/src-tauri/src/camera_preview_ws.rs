@@ -50,6 +50,11 @@ pub const FORMAT_RGBA: u32 = u32::from_le_bytes(*b"RGBA");
 /// connection: a webview that stops reading must not hold a socket open.
 const SEND_TIMEOUT: Duration = Duration::from_secs(5);
 
+// Text heartbeat, consumed by cameraPreviewSocket.ts, independent of camera
+// callbacks. A quiet camera must not be mistaken for a dead transport.
+const PREVIEW_HEARTBEAT: &str = "clipy-camera-preview:alive";
+const HEARTBEAT_INTERVAL: Duration = Duration::from_secs(2);
+
 /// Origins the app's own webviews load from. `tauri://localhost` is the
 /// bundled app on macOS; the `http(s)://tauri.localhost` pair is how Tauri
 /// serves it on Windows; the last two are `devUrl` in `tauri.conf.json`.
@@ -190,6 +195,11 @@ impl CameraPreviewServer {
         // Send the frame that is already waiting, if any, without waiting
         // for the camera to produce the next one.
         frames.mark_changed();
+        let mut heartbeat = tokio::time::interval_at(
+            tokio::time::Instant::now() + HEARTBEAT_INTERVAL,
+            HEARTBEAT_INTERVAL,
+        );
+        heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
                 changed = frames.changed() => {
@@ -202,6 +212,14 @@ impl CameraPreviewServer {
                         Ok(Ok(())) => {}
                         Ok(Err(err)) => return Err(err.to_string()),
                         Err(_) => return Err("page stopped reading frames".into()),
+                    }
+                }
+                _ = heartbeat.tick() => {
+                    let message = Message::Text(PREVIEW_HEARTBEAT.into());
+                    match tokio::time::timeout(SEND_TIMEOUT, socket.send(message)).await {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => return Err(err.to_string()),
+                        Err(_) => return Err("page stopped reading preview heartbeat".into()),
                     }
                 }
                 incoming = socket.next() => match incoming {
@@ -298,16 +316,16 @@ mod tests {
     }
 
     async fn next_frame(socket: &mut tokio_tungstenite::WebSocketStream<TcpStream>) -> Bytes {
-        loop {
-            let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
-                .await
-                .expect("a frame within 5 s")
-                .expect("socket open")
-                .expect("message");
-            if let Message::Binary(data) = message {
-                return data;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let message = socket.next().await.expect("socket open").expect("message");
+                if let Message::Binary(data) = message {
+                    return data;
+                }
             }
-        }
+        })
+        .await
+        .expect("a frame within 5 s")
     }
 
     fn trailer(data: &[u8]) -> [u32; 4] {
@@ -429,6 +447,37 @@ mod tests {
         assert!(nothing.is_err(), "a cleared frame must not be sent");
         server.publish(frame(1, 1, 6));
         assert_eq!(next_frame(&mut socket).await[0], 6);
+    }
+
+    #[tokio::test]
+    async fn quiet_camera_keeps_the_connection_alive_and_resumes_frames() {
+        let server = start().await;
+        let mut socket = connect(&server.url(), Some("tauri://localhost"))
+            .await
+            .expect("accepted");
+        // Slow start: the socket is responsive even before the first frame.
+        for _ in 0..3 {
+            let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .expect("heartbeat within 5 s")
+                .expect("socket open")
+                .expect("message");
+            assert_eq!(message, Message::Text(PREVIEW_HEARTBEAT.into()));
+        }
+        assert!(server.publish(frame(1, 1, 9)));
+        assert_eq!(next_frame(&mut socket).await[0], 9);
+        // A stopped or paused producer has no fresh pixels to send.
+        server.clear();
+        for _ in 0..3 {
+            let message = tokio::time::timeout(Duration::from_secs(5), socket.next())
+                .await
+                .expect("heartbeat within 5 s")
+                .expect("socket open")
+                .expect("message");
+            assert_eq!(message, Message::Text(PREVIEW_HEARTBEAT.into()));
+        }
+        assert!(server.publish(frame(1, 1, 10)));
+        assert_eq!(next_frame(&mut socket).await[0], 10);
     }
 
     #[tokio::test]
