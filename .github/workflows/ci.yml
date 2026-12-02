@@ -83,6 +83,9 @@ jobs:
 
       - run: pnpm install --frozen-lockfile
 
+      - name: Camera preview regression tests
+        run: node --test scripts/camera-preview-socket.test.mjs
+
       # The FFmpeg framework the recorder links against, and the app icons
       # that tauri's generate_context! embeds.
       - run: node scripts/setup-native-deps.mjs
@@ -168,6 +171,9 @@ jobs:
           "$stable\bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - run: pnpm install --frozen-lockfile
+
+      - name: Camera preview regression tests
+        run: node --test scripts/camera-preview-socket.test.mjs
       - run: pnpm tauri:icon
       - run: pnpm run build
 

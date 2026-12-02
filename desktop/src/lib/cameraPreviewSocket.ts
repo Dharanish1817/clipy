@@ -12,6 +12,8 @@
  * Wire format: `width * height * 4` bytes of RGBA (straight alpha, rows
  * tightly packed), then a 16-byte trailer of little-endian u32s:
  * width, height, frame number, format tag ("RGBA").
+ * A text heartbeat from the native socket proves the transport is alive
+ * even when the camera has not started producing frames or is paused.
  */
 
 export const CAMERA_PREVIEW_TRAILER_LENGTH = 16;
@@ -64,10 +66,10 @@ export interface CameraPreviewConnection {
   onFrame: (frame: CameraPreviewFrame) => void;
   /** Called when the preview cannot be shown: no socket at all, or
    *  `UNAVAILABLE_AFTER_FAILURES` connections in a row that delivered
-   *  nothing. Reconnecting continues in the second case. Called once per
-   *  outage, not once per failed attempt. */
+   *  neither a valid frame nor a heartbeat, or a silent established connection.
+   *  Reconnecting continues for transport failures. Called once per outage. */
   onUnavailable?: (reason: string) => void;
-  /** Called when frames arrive again after `onUnavailable`, so the page can
+  /** Called when transport activity resumes after `onUnavailable`, so the page can
    *  take down whatever it showed for the outage. */
   onRecovered?: () => void;
   createSocket?: (url: string) => CameraPreviewWebSocket;
@@ -76,6 +78,11 @@ export interface CameraPreviewConnection {
 /** Delays between reconnect attempts; the last one repeats. */
 export const RECONNECT_DELAYS_MS = [100, 250, 500, 1000, 2000] as const;
 export const UNAVAILABLE_AFTER_FAILURES = 5;
+/** Matches the native preview server; ordinary text is not a heartbeat. */
+export const PREVIEW_HEARTBEAT = "clipy-camera-preview:alive";
+/** The server sends a heartbeat every 2 s. Five seconds without either
+ *  a valid frame or heartbeat indicates a stalled transport, not a quiet camera. */
+export const ACTIVITY_TIMEOUT_MS = 5000;
 
 /**
  * Keeps one connection to the preview socket open until the returned
@@ -88,8 +95,14 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
   let disposed = false;
   let socket: CameraPreviewWebSocket | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
+  let activityTimer: ReturnType<typeof setTimeout> | null = null;
   let failures = 0;
   let reportedUnavailable = false;
+
+  const clearActivityTimer = () => {
+    if (activityTimer !== null) clearTimeout(activityTimer);
+    activityTimer = null;
+  };
 
   const reportUnavailable = (reason: string) => {
     if (reportedUnavailable) return;
@@ -132,33 +145,49 @@ export function connectCameraPreview(connection: CameraPreviewConnection): () =>
     }
     socket = next;
     next.binaryType = "arraybuffer";
+    const dropped = (stalled = false) => {
+      if (socket !== next) return;
+      socket = null;
+      clearActivityTimer();
+      detach(next);
+      try {
+        next.close();
+      } catch {
+        // Already closed.
+      }
+      if (stalled) reportUnavailable("Camera preview connection stopped responding.");
+      scheduleReconnect();
+    };
+    const watchForActivity = () => {
+      clearActivityTimer();
+      activityTimer = setTimeout(() => dropped(true), ACTIVITY_TIMEOUT_MS);
+    };
+    // Start the liveness clock after the socket handshake, not during startup.
+    next.onopen = () => {
+      if (!disposed && socket === next) watchForActivity();
+    };
     next.onmessage = (event) => {
       if (disposed || socket !== next) return;
       const frame = event.data instanceof ArrayBuffer ? parseCameraPreviewFrame(event.data) : null;
-      if (!frame) return;
-      // A connection that delivers frames is healthy; start the backoff over,
-      // and let the next outage be reported again.
+      if (!frame && event.data !== PREVIEW_HEARTBEAT) return;
+      watchForActivity();
+      // A heartbeat proves the transport is healthy without requiring pixels.
       failures = 0;
       if (reportedUnavailable) {
         reportedUnavailable = false;
         connection.onRecovered?.();
       }
-      connection.onFrame(frame);
+      if (frame && !disposed && socket === next) connection.onFrame(frame);
     };
-    const dropped = () => {
-      if (socket !== next) return;
-      socket = null;
-      detach(next);
-      scheduleReconnect();
-    };
-    next.onclose = dropped;
-    next.onerror = dropped;
+    next.onclose = () => dropped();
+    next.onerror = () => dropped();
   };
 
   void open();
 
   return () => {
     disposed = true;
+    clearActivityTimer();
     if (timer !== null) {
       clearTimeout(timer);
       timer = null;
